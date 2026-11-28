@@ -1,0 +1,12 @@
+# renders and generated audio are large and reproducible
+render/
+*.wav
+*.mp4
+*.blend1
+__pycache__/
+*.pyc
+# personal recordings
+*_recording_in.*
+*_piano_recording.*
+*_aligncheck.*
+.claude/settings.local.json

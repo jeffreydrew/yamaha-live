@@ -1,0 +1,145 @@
+# Blender Piano Performance Engine
+
+An animated 88-key grand piano in Blender (5.3). Keys and the sustain pedal are rigged.
+Glowing smoke wisps rise from each key as it is struck, under a stage rig in the colours of
+the Rohan flag. A camera director cuts between moving close-ups. Two ways to drive it:
+
+1. **Score → performance** (`song_rohan.py`): a hand transcription plus an *interpretation
+   layer* (rubato, dynamics, voicing, articulation, pedalling) and a synthesized soundtrack.
+2. **Score + your recording** (`piano_recording.py`): the score says *which* notes to play.
+   Your recording supplies the *timing, loudness and audio*. The keys line up with the
+   notes you actually played.
+
+Everything is driven from Python scripts. They are run inside Blender (through the Blender MCP
+add-on, or the Scripting tab), and every script can be re-run safely.
+
+---
+
+## Files
+
+| File | What it does |
+|---|---|
+| `build_grand_piano.py` | Builds the grand piano model plus the armature `Piano_Rig` (one bone per key, `midi_note` property; `Pedal_Sustain` bone) |
+| `piano_engine.py` | Shared engine: MIDI writer, f-curve helpers (Blender layered actions), key/pedal animation with re-strikes, numpy additive piano synth + convolution reverb, audio strip, `perform()` |
+| `piano_smoke.py` | Light-smoke wisps: 2 crossed emission planes per key, ridged 4D noise filaments, curl drift, gold/crimson embers, a point light per key driven by the wisp glow |
+| `stage_rohan.py` | Stage: dark tiled floor, green velvet drape, three Rohan banners, volumetric haze, spot rig (cream key light, green backs, gold side, crimson floor) |
+| `camera_rohan.py` | Camera director: 19 shots (key close-up orbits + behind-the-bench), one per 2 bars. Constant linear drift, cuts via timeline markers bound to cameras, DOF on a moving target |
+| `song_rohan.py` | "Rohan" (Eowyn's Theme + King of the Golden Hall): transcription (`BARS`), interpretation (tempo map, `DYN`, `CHANGES`), reads `rohan_score_edited.mid` corrections, and picks synth or recording mode |
+| `piano_recording.py` | **Recording-driven engine** (score-to-audio alignment, see below) |
+| `midi_ticks.py` | Tick-level MIDI reader (tracks, channels, time signatures, tempos) |
+| `render_fast.py` | Fast preset: 1280×720, EEVEE 4 samples, no raytracing/DOF, H.264 + AAC MP4 (`use_sequencer=True` so audio is muxed) |
+| `render_bg.py` | Background render helper: `blender -b file.blend --python render_bg.py -- [start end out]` |
+| `animate_piano.py` | First song (Merry Christmas) via the same engine |
+| `rohan_piano.blend` | The main scene |
+| `rohan_score_edited.mid` | Your MuseScore-corrected score (it wins over the hand transcription) |
+
+---
+
+## Workflow A: synthesized performance
+
+1. **Transcribe** the score into `BARS` in a `song_*.py`. Each bar is
+   `(beats, RH, LH)`, and each event is `"beat dur [R=rolled] [>=accent] notes"`.
+2. **Check the notes in MuseScore 4.**
+   - `song_rohan.py` with `MIDI_ONLY=True` writes `rohan_score_generated.mid`. Open it in
+     MuseScore, fix the notes, and save the result as `.mscz`.
+   - Then export it:
+     `MuseScore4.exe -o rohan_score_edited.mid rohan_score_check.mscz`
+   - The edited MIDI overrides `BARS`. Onsets are quantized to 1/24 beat, and durations are
+     corrected for MuseScore's ~95% gate.
+3. **Interpret.**
+   - Tempo map: phrase arches, cadence breaths, fermatas (`tempo_mult`).
+   - Velocity map with hairpins (`DYN`).
+   - Voicing: melody +7, bass +3, inner voices −7. Accents.
+   - Timing: melody leads by 12 ms, bass anticipates, chords roll.
+   - Articulation: legato overlap, detached marcato.
+   - Harmonic legato pedal (`CHANGES`).
+4. **Perform**: `E.perform(NOTES, PEDAL, name)`.
+   - Animates the keys. Every onset is a separate strike, and repeated notes partly lift and
+     re-strike.
+   - Animates the pedal and the smoke.
+   - Writes `name.mid` and `name.wav`, and attaches the audio at frame 10.
+   - Writes `rohan_timing.json` (bar → frame) for the camera director.
+5. **Stage + cameras**: run `stage_rohan.py`, then `camera_rohan.py`.
+6. **Render**: run `render_fast.py`, save, then
+   `blender.exe -b rohan_piano.blend --python render_bg.py`.
+
+## Workflow B: your own recording
+
+1. Put the recording in the project folder as **`rohan_recording_in.wav`** (or `.mp3`, `.m4a`,
+   `.flac`, `.ogg`, `.aac`). You can also set `RECORDING = r"path"` before exec'ing the song script.
+2. Keep the score MIDI (`rohan_score_edited.mid`) correct. It must contain the notes you
+   actually play.
+3. Run `song_rohan.py`. When it finds a recording it calls
+   `piano_recording.perform_recording(...)`:
+   - The keys, pedal and smoke follow **your** timing.
+   - Your recording is copied to `rohan_piano_recording.<ext>` and becomes the soundtrack.
+   - `rohan_piano_aligned.mid`: the notes at your timing (handy to check in MuseScore or a DAW).
+   - **`rohan_piano_aligncheck.wav`**: your recording plus a soft sine "ping" on every detected
+     note. Listen to it: the pings should land exactly on your notes.
+   - `rohan_timing.json` is rewritten from your timing, so re-run `camera_rohan.py`. The cuts
+     then follow your phrasing.
+4. Render as usual.
+
+For any other piece: `score, bars, pedal = piano_recording.score_from_midi("piece.mid")`, then
+`piano_recording.perform_recording(score, "recording.mp3", "piece_piano", bars, pedal)`.
+
+### How the alignment works
+
+The engine does score-informed alignment, not blind transcription. The score already says
+which notes to look for, which is far more reliable than detecting pitches from scratch.
+
+1. **Decode.** Blender's `aud` (ffmpeg) decodes the recording to mono 22.05 kHz.
+   - A semitone spectrogram is built for A0–C8 (4096-point FFT, 11.6 ms hop).
+2. **Global alignment (DTW).**
+   - Features from the recording:
+     - Chroma.
+     - Decaying onset-chroma (spectral flux).
+   - The same features are synthesized from the score at a nominal tempo, with piano
+     partials at 1×, 2×, 3× and 4× and decaying notes.
+   - The DTW is vectorized along anti-diagonals (~3 s for a 2.5 min piece).
+   - Leading and trailing silence are skipped.
+3. **Refine each chord.**
+   - The strongest pitch-specific onset is searched for within ±250 ms of the DTW estimate,
+     with a Gaussian prior. The window is bounded by the neighbouring chords.
+   - The result is snapped to the hammer transient: broadband flux from a short 23 ms window.
+   - Each note is then refined within ±30 ms to catch a leading melody or a slightly rolled chord.
+4. **Velocity from the recording**: the energy rise at the note's pitch and octave, blended
+   with overall loudness. It is mapped by percentiles to velocities 34–114, which drive the key
+   speed and smoke brightness.
+5. **Offsets and pedal changes** are mapped through the beat → time warp. A repeated key always
+   comes up before its next strike.
+
+Tested on a known performance (the engine's own synth rendering of Rohan, with heavy rubato):
+- Median onset error is 11 ms. 88% of notes are within 40 ms, and one frame at 24 fps is 42 ms.
+- Remaining misses are re-struck notes inside long held chords.
+- For best results, record close to the piano with little room noise, and play the notes in
+  the score MIDI.
+
+---
+
+## Lessons learned / gotchas
+
+- **Fcurves (Blender 5.x)** live in `action.layers[].strips[].channelbags[]`, not
+  `action.fcurves`.
+  - Bulk keys: `keyframe_points.add(n)` + `foreach_set("co")`.
+- **Audio in the MP4.** FFmpeg renders are silent unless `render.use_sequencer = True`.
+  - Verify with `aud.Sound(mp4).data()`.
+- **H.264** needs even dimensions. Use exactly 1280×720 at 100%.
+- **Half-rate preview.**
+  - Settings: `frame_map_old=2, frame_map_new=1`, fps 12.
+  - Markers must be halved, and the sound strip moved from frame 10 to frame 5.
+  - Do this in a copy of the .blend.
+- **Wisps.**
+  - Clear the mesh's material slots before appending, or the planes render opaque white.
+  - Set the wisp lights' `specular_factor=0`, or they make bokeh discs on the lacquer.
+- **PowerShell** mangles `--python-expr` quotes. Use `--python script.py` instead.
+- **Render speed** on this GPU: the 1280×720 EEVEE preset takes about 26 min for 3,840 frames
+  (2:40 at 24 fps), or about 7 min at 12 fps.
+- **Never overwrite the user's files.** Generated MIDI goes to `*_generated.mid`, and
+  user-edited files are only read.
+
+## Requirements
+
+- Blender 5.3 (numpy and aud are bundled).
+- Optional: MuseScore 4 (`winget install Musescore.Musescore`) for editing scores.
+- Optional: the Blender MCP add-on, to drive Blender from Claude Code.
