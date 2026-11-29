@@ -1,21 +1,22 @@
-// Glowing smoke wisps: the GLSL port of build_material() in piano_smoke.py.
+// Light wisps: the GLSL port of build_material() in piano_smoke.py.
 //
-// Model (Blender axes inside this object: Z up, player at -Y). A parcel of smoke at height z above
-// the key has age a = -TAU * ln(1 - z/hm). With `age` = seconds since the strike, that parcel left
-// the key `since = age - a` seconds after the strike and exists only while 0 < since < hold.
-// Per puff the browser therefore needs only: age, hold, amp, hm (baked in the piece file).
+// Each struck key releases ONE wisp that detaches from the key, rises slowly while it curls and fades
+// within a few seconds. With t = seconds since the strike and vn = velocity/127 a wisp spans from
+// tail(t) to top(t) metres above the key with brightness glow(t): puffGlow / puffTop / puffTail below
+// are piano_smoke.puff_glow / puff_top / puff_tail. The piece file only lists the strikes.
+// (Blender axes inside this object: Z up, player at -Y.)
 //
-// Blender draws each wisp on two crossed 0.8 x 1.5 m planes. Here the same two planes are cut down
-// to a ribbon that follows the plume (rows are spaced evenly in parcel age, centred on the curling
-// centre line, one plume radius wide), so almost no transparent pixel is shaded for nothing.
+// Blender draws each wisp on two crossed planes. Here the same two planes are cut down to a strip
+// that follows the wisp (rows evenly spaced between tail and top, centred on the curling centre
+// line, one wisp radius wide), so almost no transparent pixel is shaded for nothing.
 // All wisps of all keys are one instanced draw call; a second one draws the glow on the keys.
 import * as THREE from 'three';
 
-const ROWS = 128;          // ribbon rows per plane (fine enough to follow the fast wobble of the centre line)
+const ROWS = 72;           // strip rows per plane
 const CREAM = [1.0, 0.90, 0.70];
-const BRIGHT = 9.0;        // piano_smoke.BRIGHT
-const GAIN = 0.22;         // BRIGHT -> screen: stands in for Blender's view transform
+const GAIN = 0.22;         // emission -> screen: stands in for Blender's view transform
 const FREQ = 0.55;         // simplex noise has finer features than Blender's Perlin noise at the same scale
+const SATURATION = 1.7;    // as the Hue/Saturation node in the Blender material
 
 const NOISE = /* glsl */`
 // 3D simplex noise, Ian McEwan / Stefan Gustavson (MIT), https://github.com/stegu/webgl-noise
@@ -48,36 +49,30 @@ float snoise(vec3 v){
 const WISP_VERT = /* glsl */`
 precision highp float;
 attribute vec4 aKey;     // foot of the wisp on its key: x, y, z (Blender axes), rotation about Z
-attribute vec4 aCol;     // key colour rgb, seed
-attribute vec4 aPuff;    // age, hold, amp, hm of the slot's current puff
+attribute vec3 aCol;     // key colour
+attribute vec4 aPuff;    // glow, top, tail (m), seed of the slot's current wisp
 uniform float uTime;     // Blender's shader clock (s)
-uniform float uTau;
+uniform float uH0;
 uniform vec3 uCam;       // camera position in this object's space
-varying vec2 vS;         // offset from the plume's centre line (m)
-varying float vA;        // parcel age (s)
+varying vec2 vS;         // offset from the wisp's centre line (m)
+varying float vZ;        // height above the key (m)
 varying float vFacing;
 varying vec4 vPuff;
-varying vec4 vCol;
+varying vec3 vCol;
 ${NOISE}
 void main(){
-  float age=aPuff.x, hold=aPuff.y, amp=aPuff.z, hm=aPuff.w, seed=aCol.w;
-  float aTop=min(age,8.5);                    // the strike's first smoke is here by now
-  float aBot=max(age-hold-0.45,0.0);          // nothing younger exists once the key is up
+  float glow=aPuff.x, top=aPuff.y, tail=aPuff.z, seed=aPuff.w;
   vPuff=aPuff; vCol=aCol;
-  if(amp<=0.0||aTop<=aBot){ gl_Position=vec4(2.0,2.0,2.0,1.0); vS=vec2(0.0); vA=0.0; vFacing=0.0; return; }
-  float a=mix(aBot,aTop,position.z);
-  float z=hm*(1.0-exp(-a/uTau));
-  float te=uTime-a;                            // when this parcel left the key
-  float wdt=0.008+0.028*pow(a,0.85);
-  // curl: the centre line snakes sideways, more the older (higher) the smoke is
-  vec3 q1=vec3(seed,te*1.1,uTime*0.12), q2=vec3(seed+31.0,te*4.5,uTime*0.3);
-  vec2 n1=vec2(snoise(q1)+0.45*snoise(q1*2.0+7.3), snoise(q1+53.7)+0.45*snoise(q1*2.0+91.1))*0.24;
-  vec2 n2=vec2(snoise(q2), snoise(q2+53.7))*0.22;
-  vec2 d=n1*min(0.075*pow(a,1.1),0.36)+n2*(wdt*1.6);
-  float w=position.x*(wdt*1.06+0.003);
+  if(glow<=0.004){ gl_Position=vec4(2.0,2.0,2.0,1.0); vS=vec2(0.0); vZ=0.0; vFacing=0.0; return; }
+  float z=mix(tail,top,position.z);
+  float zn=z/uH0;
+  // curl: two slow noises bend the wisp sideways, more the higher it climbs
+  vec3 q=vec3(seed,uTime*0.05*${FREQ.toFixed(2)},z*2.2*${FREQ.toFixed(2)});
+  vec2 d=vec2(snoise(q)+0.45*snoise(q*2.0+7.3), snoise(q+53.7)+0.45*snoise(q*2.0+91.1))*0.24*(pow(zn,1.4)*0.26);
+  float w=position.x*((zn*0.07+0.007)*1.06+0.003);
   bool first=position.y<0.5;
   vec2 loc=first?vec2(d.x+w,0.0):vec2(0.0,d.y+w);
-  vS=loc-d; vA=a;
+  vS=loc-d; vZ=z;
   float c=cos(aKey.w), s=sin(aKey.w);
   vec3 p=aKey.xyz+vec3(c*loc.x-s*loc.y, s*loc.x+c*loc.y, z);
   // a plane seen edge-on would show as a bright line: fade it out as it turns away from the camera
@@ -89,43 +84,35 @@ void main(){
 
 const WISP_FRAG = /* glsl */`
 precision highp float;
-uniform float uTime, uTau, uGain;
+uniform float uTime, uGain, uH0, uPlaneH, uBright;
 const float FREQ=${FREQ.toFixed(2)};
 uniform vec3 uCream, uEmber1, uEmber2;
-varying vec2 vS; varying float vA; varying float vFacing; varying vec4 vPuff; varying vec4 vCol;
+varying vec2 vS; varying float vZ; varying float vFacing; varying vec4 vPuff; varying vec3 vCol;
 ${NOISE}
 void main(){
-  float age=vPuff.x, hold=vPuff.y, amp=vPuff.z, hm=vPuff.w, seed=vCol.w;
-  float a=max(vA,0.0);
-  float since=age-a;                                         // emitted this long after the strike
-  float head=smoothstep(0.0,0.12,since);
-  float foot=1.0-smoothstep(0.0,0.45,since-hold);
-  float emit=min(0.55*exp(-since/0.5)+0.45*exp(-since/6.0),1.0);   // burst, then a steady feed
-  float diss=exp(-a/3.5)*(1.0-smoothstep(5.0,8.5,a));        // thins out and is gone on its own
-  float wdt=0.008+0.028*pow(a,0.85);
-  float hmask=1.0-smoothstep(0.0,wdt,length(vS));
-  float base=smoothstep(0.0,0.012,hm*(1.0-exp(-a/uTau)))*vFacing;
-  float env=hmask*head*foot*base*emit*diss*amp;
-  if(env<0.002) discard;
-  vec2 uv=vS/wdt;                                            // the pattern spreads as the plume widens
-  float te=uTime-a;                                          // ... and travels up with the smoke
-  // soft body, eaten away with age so old smoke breaks into shreds
-  vec3 pb=vec3(uv*0.45,te*2.4)*FREQ+vec3(seed*1.7+uTime*0.07,seed*0.9,0.0);
-  float o1=snoise(pb);
-  float nb=0.5+0.30*(o1+0.5*snoise(pb*2.0+19.1));
-  float thr=mix(0.22,0.70,clamp((a-0.3)/7.2,0.0,1.0));
-  float body=smoothstep(thr,thr+0.2,nb);
-  // thin curling filaments: ridges of a distorted noise
-  vec3 pf=vec3(uv*0.8,te*5.0)*FREQ+vec3(seed+uTime*0.10,seed*0.6,0.0);
-  pf.xy+=0.35*vec2(o1,snoise(pf*0.7+41.0));
+  float glow=vPuff.x, seed=vPuff.w;
+  float zn=vZ/uH0, topn=vPuff.y/uH0, tailn=vPuff.z/uH0;
+  float width=zn*0.07+0.007;
+  float hmask=1.0-smoothstep(0.0,width,length(vS));
+  // the wisp's extent: between tail and top, both rising over its life; long soft ends
+  float head=1.0-smoothstep(topn-(0.14+0.18*topn),topn,zn);
+  float foot=smoothstep(tailn,tailn+0.12+0.25*tailn,zn);
+  float base=smoothstep(0.0,0.03,zn)*max(1.0-0.5*zn,0.0);
+  float ext=head*foot*glow*vFacing*(1.0-smoothstep(uPlaneH-0.25,uPlaneH,vZ));
+  if(hmask*ext<0.002) discard;
+  // thin curling filaments: ridges of a distorted noise, drifting up slowly; plus a sheer body
+  vec3 cf=vec3(vS*7.0,(vZ-uTime*0.03)*3.5);
+  vec3 pf=cf*1.6*FREQ+vec3(seed*1.3+uTime*0.07,seed*0.6,0.0);
+  pf.xy+=0.45*vec2(snoise(pf*0.7+17.0),snoise(pf*0.7+41.0));
   float nf=0.5+0.30*(snoise(pf)+0.4*snoise(pf*2.0+5.7));
-  float fil=1.0-smoothstep(0.0,0.11,abs(nf-0.5));
-  float dens=body*(0.45+0.7*fil)*env;
-  vec3 col=mix(vCol.rgb,uCream,clamp(dens*dens,0.0,1.0))*dens*${BRIGHT.toFixed(1)};
-  // a few embers riding in the young smoke
-  float ne=0.5+0.36*snoise(vec3(vS*150.0,te*55.0)+vec3(seed,uTime*0.4,0.0));
-  float spark=smoothstep(0.79,0.82,ne)*hmask*head*foot*diss*amp*vFacing;
-  col+=mix(uEmber1,uEmber2,smoothstep(0.0,4.0,a))*spark*10.0;
+  float fil=1.0-smoothstep(0.0,0.035+0.05*zn,abs(nf-0.5));
+  float body=smoothstep(0.35,0.65,nf)*0.26;
+  float dens=clamp(fil+body,0.0,1.0)*hmask*base*ext;
+  float alpha=clamp(dens*2.6,0.0,1.0);
+  vec3 col=mix(vCol,uCream,clamp(dens*dens,0.0,1.0))*dens*alpha*uBright;
+  // a few embers inside the wisp
+  float ne=0.5+0.36*snoise(vec3(vS*150.0,(vZ-uTime*0.03)*75.0)+vec3(seed,uTime*0.4,0.0));
+  col+=mix(uEmber1,uEmber2,min(zn,1.0))*smoothstep(0.79,0.82,ne)*hmask*ext*12.0;
   col=1.0-exp(-col*uGain);                                   // soft shoulder instead of clipping
   gl_FragColor=vec4(col,1.0);
   #include <colorspace_fragment>
@@ -163,11 +150,27 @@ function keyColour(n, stops) {
   return stops[stops.length - 1][1];
 }
 
+// piano_smoke.puff_glow / puff_top / puff_tail
+function puffGlow(t, vn) {
+  const tau = 1.1 + 0.6 * vn, d = Math.max(t - 0.35, 0);
+  return (0.65 + 0.6 * Math.pow(vn, 1.2)) * Math.min(Math.max(t / 0.03, 0), 1)
+    * (0.85 * Math.exp(-d / tau) + 0.15 * Math.exp(-d / (2.2 * tau)));
+}
+const puffTop = (t, vn, R) => 0.12 + R * (1 - Math.exp(-t * (0.12 + 0.045 * vn) / R));
+const puffTail = (t, R) => 0.9 * R * (1 - Math.exp(-Math.max(t - 0.5, 0) * 0.0825 / (0.9 * R)));
+
+function saturate(c, k) {                            // HSV saturation * k, like Blender's node
+  const mx = Math.max(...c), mn = Math.min(...c);
+  if (mx <= 0) return c;
+  const s = (mx - mn) / mx, s2 = Math.min(s * k, 1);
+  return s > 0 ? c.map((x) => mx - (mx - x) * (s2 / s)) : c;
+}
+
 // keyX: Map(midi -> x of the key's bone head). Returns { object, update(audioSeconds, camera) }.
 export function createSmoke(piece, keyX) {
-  const sm = piece.smoke, SLOTS = sm.slots, NF = sm.puffFields.length;
+  const sm = piece.smoke, SLOTS = sm.slots, NF = sm.puffFields.length, R = sm.riseMax;
   const keys = Object.keys(sm.puffs).map(Number).filter((n) => keyX.has(n)).sort((a, b) => a - b);
-  const lanes = [];                                  // one per (key, slot): that slot's puffs in time order
+  const lanes = [];                                  // one per (key, slot): that slot's wisps in time order
   const aKey = [], aCol = [], gKey = [], gCol = [];
   keys.forEach((n, ki) => {
     const black = [1, 3, 6, 8, 10].includes(n % 12);
@@ -175,15 +178,15 @@ export function createSmoke(piece, keyX) {
     const col = keyColour(n, sm.stops), flat = sm.puffs[n];
     gKey.push(keyX.get(n), y, z, 0); gCol.push(...col);
     for (let s = 0; s < SLOTS; s++) {
-      const lane = [];
-      for (let i = 0; i < flat.length; i += NF) if (flat[i + 4] === s) lane.push(flat.slice(i, i + 4));
+      const lane = [];                               // [on_s, vn, seed]
+      for (let i = 0; i < flat.length; i += NF) if (flat[i + 2] === s) lane.push([flat[i], flat[i + 1], flat[i + 3]]);
       lanes.push({ lane, i: 0, key: ki });
       aKey.push(keyX.get(n), y, z, 0.6 * s + n * 0.37);               // as build_wisps()
-      aCol.push(...col, (n * 13.7 + s * 41.3) % 97);
+      aCol.push(...saturate(col, SATURATION));
     }
   });
 
-  // ribbon: x = side (-1 / +1), y = which plane (0 / 1), z = 0..1 along the visible part of the plume
+  // strip: x = side (-1 / +1), y = which plane (0 / 1), z = 0..1 from the wisp's tail to its top
   const pos = [], idx = [];
   for (let pl = 0; pl < 2; pl++) {
     const b = pos.length / 3;
@@ -194,7 +197,7 @@ export function createSmoke(piece, keyX) {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setIndex(idx);
   geo.setAttribute('aKey', new THREE.InstancedBufferAttribute(new Float32Array(aKey), 4));
-  geo.setAttribute('aCol', new THREE.InstancedBufferAttribute(new Float32Array(aCol), 4));
+  geo.setAttribute('aCol', new THREE.InstancedBufferAttribute(new Float32Array(aCol), 3));
   const puff = new THREE.InstancedBufferAttribute(new Float32Array(lanes.length * 4), 4);
   puff.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('aPuff', puff);
@@ -203,7 +206,8 @@ export function createSmoke(piece, keyX) {
   const mat = new THREE.ShaderMaterial({
     ...common, vertexShader: WISP_VERT, fragmentShader: WISP_FRAG,
     uniforms: {
-      uTime: { value: 0 }, uTau: { value: sm.tauRise }, uGain: { value: GAIN }, uCam: { value: new THREE.Vector3() },
+      uTime: { value: 0 }, uGain: { value: GAIN }, uCam: { value: new THREE.Vector3() },
+      uH0: { value: sm.h0 }, uPlaneH: { value: sm.planeH }, uBright: { value: sm.bright },
       uCream: { value: new THREE.Vector3(...CREAM) },
       uEmber1: { value: new THREE.Vector3(...sm.embers[0]) }, uEmber2: { value: new THREE.Vector3(...sm.embers[1]) },
     },
@@ -234,27 +238,21 @@ export function createSmoke(piece, keyX) {
     for (let k = 0; k < keys.length; k++) G[4 * k + 3] = 0;
     for (let li = 0; li < lanes.length; li++) {
       const L = lanes[li], lane = L.lane;
-      // the slot's current puff: the last one struck at or before t
+      // the slot's current wisp: the last one struck at or before t
       let i = L.i;
       if (i >= lane.length || lane[i][0] > t) i = 0;
       while (i + 1 < lane.length && lane[i + 1][0] <= t) i++;
       L.i = i;
       const p = lane[i];
-      let age = -1, hold = 0, amp = 0, hm = 1.4;
+      let g = 0, top = 0, tail = 0, seed = 0;
       if (p && p[0] <= t) {
-        age = t - p[0]; hold = p[1]; amp = p[2]; hm = p[3];
-        if (age > hold + sm.life) amp = 0;                           // fully dissipated
-        const nx = lane[i + 1];
-        if (nx && nx[0] - (p[0] + hold) < sm.life) {                 // slot needed again while still alive: quick fade
-          const f0 = Math.max(nx[0] - 0.7, p[0] + 0.1);
-          if (t > f0) amp *= Math.max(0, (nx[0] - t) / Math.max(nx[0] - f0, 1e-3));
-        }
-        // glow on the key: bright on the strike, a low ember while held (the Blender point light)
-        const g = p[2] * (Math.exp(-age / 0.45) + 0.22 * Math.exp(-age / 5)) * Math.min(age / 0.03, 1)
-          * Math.exp(-Math.max(age - hold, 0) / 0.35);
+        const age = t - p[0], nx = lane[i + 1];
+        g = puffGlow(age, p[1]);
+        if (nx) g *= Math.min(Math.max((nx[0] - 1 / 24 - t) / sm.fade, 0), 1);   // slot needed again: fade out first
+        top = puffTop(age, p[1], R); tail = puffTail(age, R); seed = p[2];
         if (g > G[4 * L.key + 3]) G[4 * L.key + 3] = g;
       }
-      P[4 * li] = age; P[4 * li + 1] = hold; P[4 * li + 2] = amp; P[4 * li + 3] = hm;
+      P[4 * li] = g; P[4 * li + 1] = top; P[4 * li + 2] = tail; P[4 * li + 3] = seed;
     }
     puff.needsUpdate = true; glow.needsUpdate = true;
     mat.uniforms.uTime.value = t + sm.timeOffset;

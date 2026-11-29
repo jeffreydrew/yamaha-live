@@ -1,6 +1,6 @@
 // Web player: a rigged grand piano (piano.glb) plays back a baked performance (pieces/<name>.json)
 // locked to its recording. Nothing is simulated here: every frame reads the audio clock and
-// interpolates the baked key / pedal keyframes and smoke puffs, so seeking can never drift.
+// interpolates the baked key / hammer / damper / pedal keyframes and the wisps, so seeking can never drift.
 //   index.html?piece=pemberley        optional &t=42.5 opens at that second (also handy for screenshots)
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -117,6 +117,20 @@ class Track {
     this.bone.quaternion.copy(this.rest).multiply(qx);
   }
 }
+// a damper: slides along its bone's local Y (Blender: pose location[1]); data value 1000 = fully lifted
+class LiftTrack extends Track {
+  constructor(bone, data, lift) {
+    super(bone, data, lift);
+    this.pos = bone.position.clone();
+    this.dir = new THREE.Vector3(0, 1, 0).applyQuaternion(bone.quaternion);
+  }
+  apply(ms) {
+    const v = this.value(ms);
+    if (v === this.last) return;
+    this.last = v;
+    this.bone.position.copy(this.pos).addScaledVector(this.dir, v * this.full);
+  }
+}
 const X_AXIS = new THREE.Vector3(1, 0, 0), qx = new THREE.Quaternion();
 
 // ------------------------------------------------------------------ loading
@@ -141,13 +155,13 @@ async function load() {
   draco.dispose();
 
   const piano = gltf.scene;
-  const keyBones = new Map();
+  const keyBones = new Map(), hammerBones = new Map(), damperBones = new Map();
+  const kinds = { Key: keyBones, Hammer: hammerBones, Damper: damperBones };
   let pedalBone = null;
   piano.traverse((o) => {
     if (o.isMesh) o.frustumCulled = false;         // skinned keys move; the model is always in view anyway
-    const m = /^Key_(\d{3})/.exec(o.name);
-    if (o.userData && Number.isFinite(o.userData.midi_note)) keyBones.set(o.userData.midi_note, o);
-    else if (m) keyBones.set(parseInt(m[1], 10), o);
+    const m = /^(Key|Hammer|Damper)_(\d{3})/.exec(o.name);
+    if (m) kinds[m[1]].set(parseInt(m[2], 10), o);
     if (o.name === 'Pedal_Sustain') pedalBone = o;
   });
   scene.add(piano);
@@ -159,6 +173,16 @@ async function load() {
     if (bone) tracks.push(new Track(bone, data, piece.keyPress));
   }
   if (pedalBone && piece.pedal.length) tracks.push(new Track(pedalBone, piece.pedal, piece.pedalPress));
+  for (const [midi, [angle, data]] of Object.entries(piece.hammers || {})) {
+    const bone = hammerBones.get(Number(midi));
+    if (bone) tracks.push(new Track(bone, data, angle));
+  }
+  if (piece.dampers) {                             // its own key lifts a damper; the pedal lifts them all
+    for (const midi of piece.dampers.notes) {
+      const bone = damperBones.get(midi), data = piece.dampers.keys[midi] || piece.dampers.pedal;
+      if (bone && data.length) tracks.push(new LiftTrack(bone, data, piece.dampers.lift));
+    }
+  }
 
   const keyX = new Map();
   const v = new THREE.Vector3();

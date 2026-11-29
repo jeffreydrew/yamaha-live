@@ -19,9 +19,9 @@ add-on, or the Scripting tab), and every script can be re-run safely.
 
 | File | What it does |
 |---|---|
-| `build_grand_piano.py` | Builds the grand piano model plus the armature `Piano_Rig` (one bone per key, `midi_note` property; `Pedal_Sustain` bone) |
+| `build_grand_piano.py` | Builds the grand piano model (Yamaha C3X proportions, 186 × 149 cm; the Rohan/Pride .blend files still hold the older, longer model) plus the armature `Piano_Rig` (one bone per key, `midi_note` property; `Pedal_Sustain` bone) |
 | `piano_engine.py` | Shared engine: MIDI writer, f-curve helpers (Blender layered actions), key/pedal animation with re-strikes, numpy additive piano synth + convolution reverb, audio strip, `perform()` |
-| `piano_smoke.py` | Light-smoke wisps: 2 crossed emission planes per key, ridged 4D noise filaments, curl drift, gold/crimson embers, a point light per key driven by the wisp glow |
+| `piano_smoke.py` | Ribbons of light on crossed additive planes (3 slots per played key). Each strike releases one twisting silk ribbon that detaches from the key, rises slowly and fades in a few seconds, tapering at both ends. Driven by `glow`/`top`/`tail`/`seed` per wisp (`puff_glow`, `puff_top`, `puff_tail` at the top of the file). `web/smoke.js` is its GLSL port |
 | `stage_rohan.py` | Stage: dark tiled floor, green velvet drape, three Rohan banners, volumetric haze, spot rig (cream key light, green backs, gold side, crimson floor) |
 | `camera_rohan.py` | Camera director: 19 shots (key close-up orbits + behind-the-bench), one per 2 bars. Constant linear drift, cuts via timeline markers bound to cameras, DOF on a moving target |
 | `song_rohan.py` | "Rohan" (Eowyn's Theme + King of the Golden Hall): transcription (`BARS`), interpretation (tempo map, `DYN`, `CHANGES`), reads `rohan_score_edited.mid` corrections, and picks synth or recording mode |
@@ -83,6 +83,32 @@ add-on, or the Scripting tab), and every script can be re-run safely.
 For any other piece: `score, bars, pedal = piano_recording.score_from_midi("piece.mid")`, then
 `piano_recording.perform_recording(score, "recording.mp3", "piece_piano", bars, pedal)`.
 
+## Workflow C: a recording with no score (Pemberley)
+
+When there is only audio, the notes are extracted from it with **Transkun**, a neural piano
+transcriber. It returns each note's key, onset, release and velocity plus the sustain pedal, and
+it mostly ignores non-piano background sound.
+
+1. Decode the recording to WAV (the transcription venv has no ffmpeg; Blender's `aud` has):
+   `blender.exe -b --python song_pemberley.py -- decode out.wav`
+2. Transcribe: `.venv-transcribe\Scripts\python.exe transcribe_audio.py out.wav pemberley`
+   - Writes `pemberley_notes.json` (seconds of the recording) and `pemberley_transcription.mid`.
+3. In `pemberley_piano.blend` run `song_pemberley.py`, then `camera_pemberley.py`, `render_fast.py`
+   and `stage_pemberley.py` (softboxes for the lacquer, 8 samples). Run `build_grand_piano.py`
+   first if the piano model itself changed: it rebuilds the rig, so the song must be re-run.
+   - The notes drive the keys, pedal and smoke directly. The original recording is the
+     soundtrack, so the ambiance is kept and nothing needs aligning.
+   - It prints how many notes have a matching energy rise at their own pitch in the audio, and
+     writes `pemberley_piano_aligncheck.wav` (recording + a ping on every note).
+   - The camera has no bars to follow, so it cuts in the gaps between phrases and aims each
+     close-up at the keys played during that shot.
+
+Setting up the venv (once): `python -m venv .venv-transcribe`, then
+`pip install --no-deps transkun` and
+`pip install torch torchaudio numpy moduleconf pretty_midi pydub mir_eval soxr scipy "setuptools<81"`.
+A plain `pip install transkun` fails on Windows without a C++ compiler (the `ncls` dependency,
+which transcription does not use).
+
 ### How the alignment works
 
 The engine does score-informed alignment, not blind transcription. The score already says
@@ -143,3 +169,40 @@ Tested on a known performance (the engine's own synth rendering of Rohan, with h
 - Blender 5.3 (numpy and aud are bundled).
 - Optional: MuseScore 4 (`winget install Musescore.Musescore`) for editing scores.
 - Optional: the Blender MCP add-on, to drive Blender from Claude Code.
+
+---
+
+## Web version
+
+`web/` is a static page (three.js r170, vendored, no build step) that shows the piano playing a
+piece in sync with its recording. The visitor can orbit the piano. Nothing is simulated in the
+browser: it reads the audio clock every frame and interpolates baked keyframes, so pausing and
+seeking cannot drift.
+
+**Export a piece** (headless, never saves the .blend):
+
+```
+"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b pemberley_piano.blend --python export_web.py -- pemberley --title "Pemberley"
+```
+
+| Output | Contents |
+|---|---|
+| `web/piano.glb` | The `Grand_Piano` collection + `Piano_Rig` only, modifiers applied, curves meshed, Draco-compressed (~0.2 MB). Shared by all pieces; `--no-glb` keeps the existing one |
+| `web/pieces/<song>.json` | Key, hammer, damper and pedal keyframes (`piano_engine.key_motion()`, `hammer_motion()`, `damper_motion()`), the wisp strikes per key and slot (`piano_smoke.plan_puffs()`: on, velocity, slot, seed), the theme colours. Times are seconds of the recording |
+| `web/pieces/<song>.mp3` | A copy of `<song>_piano_recording.mp3`. `--audio-kbps 128` re-encodes it smaller with Blender's ffmpeg |
+
+- The notes come from `<song>_notes.json` (Workflow C), with the `MIN_NOTE_S` filter of
+  `song_<song>.py`. The export prints how many key curves are identical to the ones keyed in the
+  .blend; they should all be.
+- Procedural materials (mahogany, spruce) become a flat colour in the .glb: glTF has no node textures.
+- The smoke is `web/smoke.js`, a GLSL port of `piano_smoke.build_material()`. If the constants
+  change there, change them in the shader too. The puff timing is baked, so only re-export.
+
+**Preview locally**: `python web\serve.py 8000`, then open `http://localhost:8000/?piece=pemberley`.
+- Do not use `python -m http.server`: it ignores HTTP Range requests, and then the browser cannot
+  seek in the audio.
+- `&t=42.5` opens the page at that second (handy for checking a passage).
+
+**Publish**: upload the `web/` folder as it is to any static host (GitHub Pages, Netlify, ...).
+Note that `web/pieces/*.mp3` is your recording: `.gitignore` does not exclude it, so committing
+`web/` publishes it.

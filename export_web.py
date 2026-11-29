@@ -3,7 +3,7 @@
 #   blender.exe -b <song>_piano.blend --python export_web.py -- <song> [options]
 #
 # writes   web/piano.glb             the piano only (collection Grand_Piano + Piano_Rig), shared by all pieces
-#          web/pieces/<song>.json    baked performance: key / pedal keyframes and the smoke puffs, in seconds
+#          web/pieces/<song>.json    baked performance: key / hammer / damper / pedal keyframes and the wisps
 #          web/pieces/<song>.<ext>   the soundtrack (a copy of <song>_piano_recording.<ext>)
 #
 # options  --title "Shown title"     default: the song name, capitalised
@@ -14,7 +14,7 @@
 #
 # The notes come from <song>_notes.json ({"duration", "notes": [[midi, on_s, off_s, vel]],
 # "pedal": [[down_s, up_s]]}, seconds of the recording). The key motion is piano_engine.key_motion()
-# and the puffs are piano_smoke.plan_puffs(), i.e. the very functions that animate the .blend, so the
+# (hammers: hammer_motion(), dampers: damper_motion()) and the wisps are piano_smoke.plan_puffs(), i.e. the very functions that animate the .blend, so the
 # browser only has to interpolate. Audio time 0 is frame piano_engine.START_FRAME in Blender.
 #
 # This script changes the opened scene in memory only. It NEVER saves the .blend.
@@ -73,27 +73,6 @@ def pedal_motion(pedal, ped_angle, fps):
     return cf, cv
 
 
-def plan_puffs(strikes, fps):
-    if hasattr(S, "plan_puffs"):
-        return S.plan_puffs(strikes, fps)
-    # fallback: the same rules, for an older piano_smoke.py
-    gap, slots, max_hold = getattr(S, "MIN_GAP_S", 0.55), 3, 14.0
-    puffs = []
-    for on, off, v in sorted(strikes):
-        on, off = on / fps, off / fps
-        if puffs and (on - puffs[-1][0] < gap or on - (puffs[-1][0] + puffs[-1][1]) < 0.12):
-            puffs[-1][1] = max(puffs[-1][1], off - puffs[-1][0])
-            puffs[-1][2] = max(puffs[-1][2], v)
-        else:
-            puffs.append([on, max(0.12, off - on), v])
-    free, out = [-1e9] * slots, []
-    for on, hold, v in puffs:
-        s = min(range(slots), key=lambda i: free[i])
-        free[s] = on + min(hold, max_hold)
-        out.append((on, min(hold, max_hold), v, s))
-    return out
-
-
 def compare_with_blend(arm, curves):
     """how close the baked curves are to what is keyed in the .blend (information only)."""
     act = arm.animation_data.action if arm.animation_data else None
@@ -103,8 +82,8 @@ def compare_with_blend(arm, curves):
     worst = 0.0
     seen = set()
     for fc in E.all_fcurves(act):
-        mm = re.match(r'pose\.bones\["(.+)"\]\.rotation_euler', fc.data_path)
-        if not mm or fc.array_index != 0 or mm.group(1) not in curves:
+        mm = re.match(r'pose\.bones\["(.+)"\]\.(rotation_euler|location)', fc.data_path)
+        if not mm or fc.array_index != (0 if mm.group(2) == "rotation_euler" else 1) or mm.group(1) not in curves:
             continue
         seen.add(mm.group(1))
         fr, val = curves[mm.group(1)]
@@ -129,10 +108,12 @@ def bake_piece(song, title):
     notes, pedal, duration, min_note = load_notes(song)
     bones = {pb.get("midi_note"): pb for pb in arm.pose.bones if pb.name.startswith("Key_")}
     T = lambda f: (f - E.START_FRAME) / fps              # frame -> seconds of the recording
+    hammer_b = {pb.get("midi_note"): pb for pb in arm.pose.bones if pb.name.startswith("Hammer_")}
+    damper_b = {pb.get("midi_note"): pb for pb in arm.pose.bones if pb.name.startswith("Damper_")}
     per_key, skipped = {}, 0
-    for n, on, off, vel in notes:
+    for (n, on, off, vel), sp in zip(notes, E.strike_speed(notes)):
         if n in bones:
-            per_key.setdefault(int(n), []).append((E.START_FRAME + on * fps, E.START_FRAME + off * fps, vel))
+            per_key.setdefault(int(n), []).append((E.START_FRAME + on * fps, E.START_FRAME + off * fps, vel, sp))
         else:
             skipped += 1
 
@@ -143,38 +124,53 @@ def bake_piece(song, title):
             out += [int(round(T(f) * 1000)), int(round(1000 * v / full))]
         return out
 
-    curves, keys, puffs = {}, {}, {}
+    curves, keys, puffs, hammers, key_curves = {}, {}, {}, {}, {}
     for n in sorted(per_key):
         fr, val = E.key_motion(per_key[n], key_angle, fps)
-        curves[bones[n].name] = (fr, val)
+        curves[bones[n].name] = key_curves[n] = (fr, val)
         keys[str(n)] = pack(fr, val, key_angle)
+        if n in hammer_b:
+            ang = float(hammer_b[n]["strike_angle"])
+            fr, val = E.hammer_motion(per_key[n], ang, fps)
+            curves[hammer_b[n].name] = (fr, val)
+            hammers[str(n)] = [round(ang, 5), pack(fr, val, ang)]
         flat = []
-        for on, hold, v, slot in plan_puffs(per_key[n], fps):
-            vn = v / 127.0
-            flat += [round(on - E.START_FRAME / fps, 3), round(hold, 3),          # on_s, hold_s
-                     round(0.55 + 0.75 * vn ** 1.2, 3),                           # amp
-                     round(getattr(S, "HM_BASE", 1.25) + getattr(S, "HM_VEL", 0.45) * vn, 3),   # hm
-                     int(slot)]
+        for on, v, slot, seed in S.plan_puffs(per_key[n], fps):
+            flat += [round(on - E.START_FRAME / fps, 3), round(v / 127.0, 3), int(slot),
+                     round((n * 13.7 + seed) % 97, 2)]
         puffs[str(n)] = flat
     pfr, pval = pedal_motion(pedal, ped_angle, fps)
     curves["Pedal_Sustain"] = (pfr, pval)
+    dampers = None
+    if damper_b:
+        (df, dv), played = E.damper_motion(key_curves, key_angle, pfr, pval, ped_angle)
+        lift = float(next(iter(damper_b.values()))["lift"])
+        for n, pb in damper_b.items():
+            f, v = played.get(n, (df, dv))
+            if len(f) > 2:
+                curves[pb.name] = (f, v * lift)
+        dampers = dict(lift=lift, notes=sorted(int(n) for n in damper_b), pedal=pack(df, dv, 1.0) if len(df) > 2 else [],
+                       keys={str(n): pack(f, v, 1.0) for n, (f, v) in played.items() if n in damper_b})
     log("keys:", compare_with_blend(arm, curves))
 
     theme = S.THEMES.get(sc.get("smoke_theme", "rohan"), S.THEMES["rohan"])
     r3 = lambda c: [round(x, 4) for x in c]
     piece = dict(
-        version=1, name=song, title=title, duration=round(duration, 3),
+        version=2, name=song, title=title, duration=round(duration, 3),
         keyPress=round(key_angle, 5), pedalPress=round(ped_angle, 5),
         keys=keys, pedal=pack(pfr, pval, ped_angle) if pfr else [],
-        smoke=dict(
-            slots=getattr(S, "SLOTS", 3), tauRise=getattr(S, "TAU_RISE", 4.0), life=getattr(S, "LIFE_S", 9.0),
+        hammers=hammers,                                   # {midi: [strike angle, [t_ms, permille ...]]}
+        dampers=dampers,                                   # lift 0..1000 permille of 'lift' metres
+        smoke=dict(                                        # wisps: piano_smoke.puff_glow / puff_top / puff_tail
+            slots=S.SLOTS, riseMax=S.RISE_MAX, fade=S.FADE_S, h0=S.H0, planeH=S.H, bright=S.BRIGHT,
             timeOffset=round(E.START_FRAME / fps, 4),      # Blender's shader clock = audio time + this
             white=[-0.56, 0.736], black=[-0.47, 0.75],     # y, z of a wisp's foot on the key (Blender axes)
             stops=[[a, r3(c)] for a, c in theme["stops"]], embers=[r3(c) for c in theme["embers"]],
-            puffFields=["on_s", "hold_s", "amp", "hm", "slot"], puffs=puffs),
+            puffFields=["on_s", "vn", "slot", "seed"], puffs=puffs),
     )
     return piece, dict(notes=len(notes), out_of_range=skipped, keys=len(keys), pedal_spans=len(pedal),
-                       puffs=sum(len(v) // 5 for v in puffs.values()), min_note_s=min_note)
+                       hammers=len(hammers), dampers=len(damper_b),
+                       puffs=sum(len(v) // 4 for v in puffs.values()), min_note_s=min_note)
 
 
 # ------------------------------------------------------------------ audio
@@ -216,7 +212,7 @@ def prepare_piano():
     sc.frame_set(1)
     arm.animation_data_clear()
     for pb in arm.pose.bones:
-        if pb.name.startswith(("Key_", "Pedal_")):
+        if pb.name.startswith(("Key_", "Pedal_", "Hammer_", "Damper_")):
             pb.rotation_euler = (0, 0, 0)
             pb.rotation_quaternion = (1, 0, 0, 0)
             pb.location = (0, 0, 0)
