@@ -1,0 +1,1 @@
+three.js 0.170.0 (r170), files copied unmodified from https://cdn.jsdelivr.net/npm/three@0.170.0/ keeping the package layout. MIT licence, see LICENSE. The Draco decoder (libs/draco, Apache-2.0, Google) is only fetched by the browser if piano.glb is Draco-compressed.
