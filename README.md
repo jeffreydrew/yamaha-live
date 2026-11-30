@@ -199,6 +199,10 @@ seeking cannot drift.
   change there, change them in the shader too. The puff timing is baked, so only re-export.
 
 **Preview locally**: `python web\serve.py 8000`, then open `http://localhost:8000/?piece=pemberley`.
+
+**The iPad note**: `web/note.md` is drawn on the iPad standing on the music desk (`web/ipad.js`). The first line, `# Title`, is the heading; blank lines separate paragraphs. Tapping the iPad opens the note full size. Delete the file and the iPad disappears.
+
+**Deploy**: `bash scripts/deploy.sh` on `main` syncs `web/` to the Hetzner box and serves it at https://piano.jeffdrew.me (nginx config in `deploy/nginx.conf`).
 - Do not use `python -m http.server`: it ignores HTTP Range requests, and then the browser cannot
   seek in the audio.
 - `&t=42.5` opens the page at that second (handy for checking a passage).

@@ -7,6 +7,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { createSmoke } from './smoke.js';
+import { createIpad, parseNote } from './ipad.js';
 
 const DEFAULT_PIECE = 'pemberley';
 const $ = (id) => document.getElementById(id);
@@ -145,12 +146,13 @@ async function load() {
   draco.setDecoderPath('./vendor/three/examples/jsm/libs/draco/gltf/');
   draco.setDecoderConfig({ type: 'wasm' });
   gltfLoader.setDRACOLoader(draco);
-  const [gltf, piece] = await Promise.all([
+  const [gltf, piece, noteText] = await Promise.all([
     gltfLoader.loadAsync('./piano.glb'),
     fetch(`./pieces/${pieceName}.json`).then((r) => {
       if (!r.ok) throw new Error(`piece "${pieceName}" not found`);
       return r.json();
     }),
+    fetch('./note.md').then((r) => (r.ok ? r.text() : '')).catch(() => ''),   // optional: no note, no iPad
   ]);
   draco.dispose();
 
@@ -165,6 +167,9 @@ async function load() {
     if (o.name === 'Pedal_Sustain') pedalBone = o;
   });
   scene.add(piano);
+  const note = parseNote(noteText);
+  const ipad = note.title || note.paras.length ? createIpad(note) : null;
+  if (ipad) piano.add(ipad.object);
   piano.updateMatrixWorld(true);
 
   const tracks = [];
@@ -193,16 +198,26 @@ async function load() {
   const audio = new Audio();
   audio.preload = 'auto';
   audio.src = `./pieces/${piece.audio}`;
-  return { piece, tracks, smoke, audio };
+  return { piece, tracks, smoke, audio, ipad, note };
 }
 
 // ------------------------------------------------------------------ playback
+function openNote(note) {
+  const box = $('note');
+  $('note-title').textContent = note.title;
+  $('note-title').hidden = !note.title;
+  const body = $('note-body');
+  body.replaceChildren(...note.paras.map((p) => Object.assign(document.createElement('p'), { textContent: p })));
+  box.hidden = false;
+  $('note-close').focus();
+}
+
 function fmt(s) {
   s = Math.max(0, Math.floor(s));
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
 
-function start({ piece, tracks, smoke, audio }) {
+function start({ piece, tracks, smoke, audio, ipad, note }) {
   const duration = () => (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : piece.duration);
   document.title = piece.title;
   ui.title.textContent = piece.title;
@@ -264,6 +279,24 @@ function start({ piece, tracks, smoke, audio }) {
     else if (e.code === 'ArrowLeft') audio.currentTime = Math.max(0, audio.currentTime - 5);
   });
   controls.addEventListener('change', () => { dirty = true; });
+
+  // the iPad's screen is too small to read from the bench, so a tap on it opens the note full size.
+  // A drag that happens to end on it is a look-around, not a tap.
+  if (ipad) {
+    const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+    let down = null;
+    const over = (e) => {
+      ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+      ray.setFromCamera(ndc, camera);
+      return ray.intersectObject(ipad.hit, true).length > 0;
+    };
+    canvas.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+    canvas.addEventListener('pointerup', (e) => {
+      if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6 && over(e)) openNote(note);
+      down = null;
+    });
+    canvas.addEventListener('pointermove', (e) => { if (e.buttons === 0) canvas.style.cursor = over(e) ? 'pointer' : ''; });
+  }
 
   function resize() {
     const w = window.innerWidth, h = window.innerHeight;
