@@ -9,7 +9,7 @@ The full process, the file map and the gotchas are in `README.md` at the project
 
 ## Running scripts in Blender (MCP)
 ```python
-p = r"C:\Users\sue_k\Desktop\Blender\<script>.py"
+p = r"<project folder>\<script>.py"
 exec(compile(open(p, encoding='utf-8-sig').read(), p, 'exec'), {'__file__': p, '__name__': '__main__'})
 ```
 - The MCP exec namespace does not persist between calls. Stash objects in `bpy.app.driver_namespace`.

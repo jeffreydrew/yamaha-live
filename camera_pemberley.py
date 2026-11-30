@@ -6,7 +6,7 @@
 # Also re-times the stage projection cross-fades to this piece. Re-runnable; run after song_pemberley.py.
 import bpy, json, math, os, sys
 
-HERE = r"C:\Users\sue_k\Desktop\Blender"
+HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.path.dirname(bpy.data.filepath)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from piano_engine import all_fcurves, START_FRAME

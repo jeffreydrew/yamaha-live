@@ -5,7 +5,7 @@
 #     as a .mid next to this script so it can be auditioned / corrected in any notation app.
 import bpy, re, os, struct, math
 
-HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else r"C:\Users\sue_k\Desktop\Blender"
+HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.path.dirname(bpy.data.filepath)
 MIDI_PATH = ""                       # e.g. r"C:\path\to\song.mid" to drive the rig from a real MIDI
 OUT_MIDI = os.path.join(HERE, "merry_christmas_piano_transcription.mid")
 TEMPO_QPM = 164                      # half note = 82 (cut time)

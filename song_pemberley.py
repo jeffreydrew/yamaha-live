@@ -8,7 +8,7 @@
 #   2. transcribe:  .venv-transcribe\Scripts\python.exe transcribe_audio.py <wav> pemberley
 #   3. perform:     run this script inside pemberley_piano.blend, then camera_pemberley.py
 import bpy, sys, os, json, shutil, importlib
-HERE = r"C:\Users\sue_k\Desktop\Blender"
+HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.path.dirname(bpy.data.filepath)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import numpy as np
@@ -17,7 +17,7 @@ for m in (E, R, piano_smoke):
     importlib.reload(m)
 
 NAME = "pemberley"
-SOURCE = globals().get("RECORDING") or r"C:\Users\sue_k\Downloads\Pemberley.mp3"
+SOURCE = globals().get("RECORDING") or os.path.join(HERE, "pemberley_recording_in.mp3")
 MIN_NOTE_S = 0.045          # shorter detections are transcription specks, not played notes
 
 def decode_wav(dst):

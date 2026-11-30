@@ -5,7 +5,7 @@
 #   and a .mid export.   notes = [(midi, on_s, off_s, velocity)], pedal = [(down_s, up_s)]
 import bpy, os, math, struct
 
-HERE = r"C:\Users\sue_k\Desktop\Blender"
+HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.path.dirname(bpy.data.filepath)
 START_FRAME = 10
 
 # Rohan banner palette (green field, gold trim, cream horse, crimson sun)

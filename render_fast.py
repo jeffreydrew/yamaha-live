@@ -4,7 +4,7 @@ import bpy, os
 sc = bpy.context.scene
 ee = sc.eevee
 _stem = os.path.splitext(os.path.basename(bpy.data.filepath))[0].split("_")[0] or "piano"   # rohan_ / pride_
-OUT = os.path.join(r"C:\Users\sue_k\Desktop\Blender", "render", _stem + "_")
+OUT = os.path.join(os.path.dirname(bpy.data.filepath), "render", _stem + "_")
 
 def _set(obj, attr, val):
     try:
