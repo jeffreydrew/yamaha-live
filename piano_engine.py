@@ -1,10 +1,11 @@
 ﻿# Shared engine for the Grand_Piano rig (built by build_grand_piano.py).
-#   perform(notes, pedal, name) -> key/pedal animation (with true re-strikes on repeated notes),
+#   perform(notes, pedal, name) -> key/hammer/damper/pedal animation (true re-strikes on repeated notes,
+#   key speed from loudness and pace),
 #   glowing smoke wisps that rise from every struck key, a synthesized audio track in the VSE,
 #   and a .mid export.   notes = [(midi, on_s, off_s, velocity)], pedal = [(down_s, up_s)]
 import bpy, os, math, struct
 
-HERE = r"C:\Users\sue_k\Desktop\Blender"
+HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.path.dirname(bpy.data.filepath)
 START_FRAME = 10
 
 # Rohan banner palette (green field, gold trim, cream horse, crimson sun)
@@ -90,65 +91,147 @@ def write_curve(idb, path, frames, values, index=-1):
     fc.keyframe_points.foreach_set("interpolation", [lin] * len(frames))
     fc.update()
 
-# ------------------------------------------------------------------ keys
-def key_motion(strikes, press, fps):
-    """strikes: [(on_f, off_f, vel)] for ONE key. Every onset is a separate strike: if a
-    note repeats before the key is back up, the key lifts part-way (like a real grand's
-    repetition action) and goes down again. Louder = faster key descent."""
-    s = sorted(strikes)
+# ------------------------------------------------------------------ keys + hammers
+HAMMER_CHECK = 0.5       # after the blow the hammer falls back and is caught half-way while the key is down
+
+def strike_speed(notes):
+    """0..1 for every note: how briskly its key goes down. Loud notes and notes inside quick
+    passages are struck fast; soft notes in slow passages are pressed gently."""
+    import numpy as np
+    if not len(notes):
+        return []
+    v = np.array([n[3] for n in notes], dtype=float)
+    lo, hi = np.percentile(v, 8), np.percentile(v, 92)
+    absv = np.clip((v - 25.0) / 90.0, 0, 1)
+    rel = np.clip((v - lo) / (hi - lo), 0, 1) if hi - lo >= 10 else absv     # relative to this piece
+    vn = 0.6 * rel + 0.4 * absv
+    on = np.array([n[1] for n in notes], dtype=float)
+    groups = []                                # onsets within 35 ms are one chord
+    for t in np.sort(on):
+        if not groups or t - groups[-1] > 0.035:
+            groups.append(t)
+    groups = np.array(groups)
+    gi = np.clip(np.searchsorted(groups, on + 1e-9) - 1, 0, len(groups) - 1)
+    prev = np.where(gi > 0, groups[gi] - groups[np.maximum(gi - 1, 0)], 9.0)
+    nxt = np.where(gi < len(groups) - 1, groups[np.minimum(gi + 1, len(groups) - 1)] - groups[gi], 9.0)
+    x = np.clip((np.minimum(prev, nxt) - 0.10) / 0.45, 0, 1)
+    quick = 1.0 - x * x * (3 - 2 * x)          # 1 in runs (notes 0.1 s apart), 0 when 0.55 s apart or more
+    return [float(s) for s in np.clip(0.65 * vn + 0.35 * quick, 0, 1)]
+
+def strike_times(speed):
+    """(attack_s, release_s): key travel time down and back up for a strike speed 0..1."""
+    return 0.150 - 0.115 * speed ** 0.8, 0.07 + 0.11 * (1.0 - speed)      # 150..35 ms, 180..70 ms
+
+def _plan(strikes, fps):
+    """strikes: [(on_f, off_f, vel[, speed])] for ONE key -> one dict per strike with the timing
+    shared by the key and its hammer. Every onset is a separate strike: if a note repeats before
+    the key is back up, the key lifts part-way (a grand's repetition action) and goes down again."""
+    s = sorted((x[0], x[1], x[2], x[3] if len(x) > 3 else min(1.0, max(0.0, (x[2] - 25.0) / 90.0)))
+               for x in strikes)
     ded = []                                   # same onset from two hands -> one strike
-    for on, off, v in s:
+    for on, off, v, sp in s:
         if ded and on - ded[-1][0] < 0.5:
-            ded[-1] = (ded[-1][0], max(ded[-1][1], off), max(ded[-1][2], v))
+            ded[-1] = (ded[-1][0], max(ded[-1][1], off), max(ded[-1][2], v), max(ded[-1][3], sp))
         else:
-            ded.append((on, off, v))
-    fr, val = [], []
-    def k(f, v):
-        if fr and f <= fr[-1] + 0.05:
-            f = fr[-1] + 0.05
-        fr.append(f); val.append(v)
-    release = 0.09 * fps                       # key return time
-    for i, (on, off, v) in enumerate(ded):
-        attack = (0.07 - 0.045 * v / 127.0) * fps      # 70 ms soft .. 25 ms loud
+            ded.append((on, off, v, sp))
+    plan, last = [], None
+    for i, (on, off, v, sp) in enumerate(ded):
+        a_s, r_s = strike_times(sp)
+        attack, release = a_s * fps, r_s * fps
         nxt = ded[i + 1][0] if i + 1 < len(ded) else 1e12
         gap = nxt - on
-        if not fr or on - attack > fr[-1] + 0.05:
-            k(on - attack, 0.0)
-        k(on, press)
+        p = dict(on=on, vel=v, speed=sp, attack=attack, release=release,
+                 rest=last is None or on - attack > last + 0.05)
         hold_end = max(on + 0.3, off - release * 0.5)
-        if hold_end + release + attack < nxt:          # key fully returns before next strike
-            k(hold_end, press)
-            k(hold_end + release, 0.0)
+        if hold_end + release + attack < nxt:          # key fully returns before the next strike
+            p.update(full=True, hold_end=hold_end)
+            last = hold_end + release
         else:                                          # repeated note: partial lift + re-strike
             up = nxt - max(0.35, min(attack, gap * 0.3))
             hold_end = min(hold_end, on + max(0.3, gap * 0.4), up - 0.3)
             hold_end = max(hold_end, on + 0.1)
             depth = max(0.0, 1.0 - (up - hold_end) / max(release, 0.01))
-            k(hold_end, press)
-            k(up, press * 0.55 * depth)
+            p.update(full=False, hold_end=hold_end, up=up, depth=depth)
+            last = up
+        plan.append(p)
+    return plan
+
+def _keyer():
+    fr, val = [], []
+    def k(f, v):
+        if fr and f <= fr[-1] + 0.05:
+            f = fr[-1] + 0.05
+        fr.append(f); val.append(v)
+    return fr, val, k
+
+def key_motion(strikes, press, fps):
+    """Key angle keyframes for ONE key. The key accelerates down under the finger and reaches the
+    key bed on the onset; it comes up quickly at first and then settles."""
+    fr, val, k = _keyer()
+    for p in _plan(strikes, fps):
+        on = p["on"]
+        if p["rest"]:
+            k(on - p["attack"], 0.0)
+            k(on - 0.45 * p["attack"], 0.30 * press)
+        k(on, press)
+        k(p["hold_end"], press)
+        if p["full"]:
+            k(p["hold_end"] + 0.4 * p["release"], 0.30 * press)
+            k(p["hold_end"] + p["release"], 0.0)
+        else:
+            k(p["up"], press * 0.55 * p["depth"])
+    return fr, val
+
+def hammer_motion(strikes, angle, fps):
+    """Hammer angle keyframes for ONE key: thrown at the string as the key goes down (it reaches
+    the string on the onset), falls back at once, is caught half-way while the key is held and
+    returns to rest with the key. The moment at the string is stretched to about one frame so the
+    blow can be seen at 24 fps."""
+    fr, val, k = _keyer()
+    for p in _plan(strikes, fps):
+        on, lim = p["on"], p["hold_end"]
+        if p["rest"]:
+            k(on - p["attack"], 0.0)
+            k(on - 0.45 * p["attack"], 0.25 * angle)
+        k(on, angle)
+        t1 = min(on + 0.9, on + 0.45 * (lim - on))
+        k(t1, 0.94 * angle)
+        k(min(t1 + 1.2 + 1.3 * (1.0 - p["speed"]), lim - 0.06), HAMMER_CHECK * angle)
+        k(lim, HAMMER_CHECK * angle)
+        if p["full"]:
+            k(lim + p["release"], 0.0)
+        else:
+            k(p["up"], HAMMER_CHECK * 0.55 * p["depth"] * angle)
     return fr, val
 
 def animate_keys(notes, pedal, fps, t0):
+    """Keys, hammers and sustain pedal. Returns per_key = {midi: [(on_f, off_f, vel, speed)]}."""
     arm = bpy.data.objects["Piano_Rig"]
     key_angle, ped_angle = arm["key_press_angle"], arm["pedal_press_angle"]
     if arm.animation_data and arm.animation_data.action:
         act = arm.animation_data.action
         for fc in all_fcurves(act):
-            if 'Key_' in fc.data_path or 'Pedal_' in fc.data_path:
+            if any(t in fc.data_path for t in ('Key_', 'Pedal_', 'Hammer_', 'Damper_')):
                 remove_fcurve(act, fc)
     bones = {pb.get("midi_note"): pb for pb in arm.pose.bones if pb.name.startswith("Key_")}
+    hammers = {pb.get("midi_note"): pb for pb in arm.pose.bones if pb.name.startswith("Hammer_")}
     F = lambda s: START_FRAME + (s - t0) * fps
     per_key, skipped = {}, 0
-    for n, on, off, vel in notes:
+    for (n, on, off, vel), sp in zip(notes, strike_speed(notes)):
         if n in bones:
-            per_key.setdefault(n, []).append((F(on), F(off), vel))
+            per_key.setdefault(n, []).append((F(on), F(off), vel, sp))
         else:
             skipped += 1
-    for pb in bones.values():
+    for pb in list(bones.values()) + list(hammers.values()):
         pb.rotation_euler = (0, 0, 0)
+    key_curves = {}
     for n, st in per_key.items():
         fr, val = key_motion(st, key_angle, fps)
+        key_curves[n] = (fr, val)
         write_curve(arm, 'pose.bones["%s"].rotation_euler' % bones[n].name, fr, val, index=0)
+        if n in hammers:                       # rigs built before the hammers existed have none
+            fr, val = hammer_motion(st, hammers[n]["strike_angle"], fps)
+            write_curve(arm, 'pose.bones["%s"].rotation_euler' % hammers[n].name, fr, val, index=0)
     if pedal:
         pb = arm.pose.bones["Pedal_Sustain"]
         pb.rotation_euler = (0, 0, 0)
@@ -167,7 +250,40 @@ def animate_keys(notes, pedal, fps, t0):
             if not cf or f > cf[-1] + 0.05:
                 cf.append(f); cv.append(v)
         write_curve(arm, 'pose.bones["Pedal_Sustain"].rotation_euler', cf, cv, index=0)
+    else:
+        cf, cv = [], []
+    animate_dampers(arm, key_curves, key_angle, cf, cv, ped_angle)
     return per_key, skipped
+
+def animate_dampers(arm, key_curves, key_angle, ped_f, ped_v, ped_angle):
+    """A damper leaves its string once its key is about half-way down and drops back as the key
+    comes up; the sustain pedal lifts every damper. Each damper follows whichever is higher."""
+    dampers = {pb.get("midi_note"): pb for pb in arm.pose.bones if pb.name.startswith("Damper_")}
+    if not dampers:                            # rigs built before the dampers existed
+        return
+    pedal_only, played = damper_motion(key_curves, key_angle, ped_f, ped_v, ped_angle)
+    for n, pb in dampers.items():
+        pb.location = (0, 0, 0)
+        f, v = played.get(n, pedal_only)
+        if len(f) > 2:
+            write_curve(arm, 'pose.bones["%s"].location' % pb.name, f, v * pb["lift"], index=1)
+
+def damper_motion(key_curves, key_angle, ped_f, ped_v, ped_angle):
+    """-> (curve for a damper whose key is never played, {midi: curve}); a curve is (frames, lift 0..1)."""
+    import numpy as np
+    last = max([f[-1] for f, _ in key_curves.values()] + ([ped_f[-1]] if len(ped_f) else []) + [1.0])
+    T = np.arange(0.0, last + 4.0, 0.5)
+    # the pedal takes up its slack first, then raises the dampers
+    ped = np.clip((np.interp(T, ped_f, np.array(ped_v) / ped_angle) - 0.25) / 0.6, 0, 1) if len(ped_f) else np.zeros_like(T)
+    def thin(v):
+        keep = np.ones(len(T), bool)
+        keep[1:-1] = (np.abs(v[1:-1] - v[:-2]) > 1e-6) | (np.abs(v[1:-1] - v[2:]) > 1e-6)
+        return T[keep], v[keep]
+    played = {}
+    for n, (fr, val) in key_curves.items():
+        key = np.clip((np.interp(T, fr, np.array(val) / key_angle) - 0.4) / 0.5, 0, 1)
+        played[n] = thin(np.maximum(key, ped))
+    return thin(ped), played
 
 # ------------------------------------------------------------------ light-smoke wisps
 WISP_H = 0.62

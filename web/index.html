@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050507">
+<title>Piano</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --ink: #efe6d6; --dim: #9a9184; --gold: #f2c078; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #050507; color: var(--ink); overflow: hidden;
+    font: 15px/1.4 Georgia, "Times New Roman", serif; -webkit-tap-highlight-color: transparent; }
+  canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+  header { position: fixed; left: 0; right: 0; top: 0; padding: calc(14px + env(safe-area-inset-top)) 18px 0;
+    pointer-events: none; text-align: center; text-shadow: 0 1px 8px #000; }
+  header h1 { margin: 0; font-weight: normal; font-size: 22px; letter-spacing: .08em; }
+  header p { margin: 2px 0 0; color: var(--dim); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; }
+  #start { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(#0000 0, #000a 100%); }
+  #start[hidden] { display: none; }
+  #start button { width: 92px; height: 92px; border-radius: 50%; border: 1px solid #f2c07899; background: #0c0b0ecc;
+    color: var(--gold); cursor: pointer; display: grid; place-items: center; backdrop-filter: blur(6px);
+    transition: transform .15s, border-color .15s; }
+  #start button:hover:not(:disabled) { transform: scale(1.06); border-color: var(--gold); }
+  #start button:disabled { color: var(--dim); border-color: #fff2; cursor: default; }
+  #start svg { width: 34px; height: 34px; margin-left: 5px; }
+  #status { position: fixed; left: 0; right: 0; top: calc(50% + 62px); text-align: center; color: var(--dim);
+    font-size: 13px; padding: 0 20px; pointer-events: none; }
+  footer { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); background: linear-gradient(#0000, #000c);
+    transition: opacity .3s; }
+  footer.idle { opacity: 0; pointer-events: none; }
+  footer button { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 0; background: none; color: var(--ink);
+    cursor: pointer; display: grid; place-items: center; }
+  footer svg { width: 20px; height: 20px; }
+  #time { flex: none; font: 12px/1 ui-monospace, Consolas, monospace; color: var(--dim); min-width: 86px; text-align: right; }
+  input[type=range] { flex: 1; min-width: 0; height: 28px; margin: 0; background: none; accent-color: var(--gold); cursor: pointer; }
+  #note { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px 16px; background: #000b; z-index: 5; }
+  #note[hidden] { display: none; }
+  #note article { position: relative; width: min(560px, 100%); max-height: 100%; overflow: auto; padding: 34px 30px 26px;
+    background: #17161a; border: 1px solid #ffffff14; border-radius: 22px; box-shadow: 0 20px 60px #000; }
+  #note h2 { margin: 0 0 18px; font-weight: normal; font-size: 24px; color: var(--gold); }
+  #note p { margin: 0 0 14px; font-size: 17px; line-height: 1.6; }
+  #note-close { position: absolute; top: 10px; right: 12px; width: 36px; height: 36px; border: 0; border-radius: 50%;
+    background: none; color: var(--dim); font-size: 22px; cursor: pointer; }
+  #note-close:hover { color: var(--ink); }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/build/three.module.min.js", "three/addons/": "./vendor/three/examples/jsm/" } }
+</script>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="3D grand piano. Drag to look around."></canvas>
+<header><h1 id="title">&nbsp;</h1><p id="hint">drag to look around</p></header>
+<div id="start">
+  <button id="play" disabled aria-label="Play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 3.5v17l14-8.5z"/></svg></button>
+</div>
+<div id="status">Loading…</div>
+<footer id="bar" class="idle">
+  <button id="toggle" aria-label="Play or pause">
+    <svg id="ico-pause" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
+    <svg id="ico-play" viewBox="0 0 24 24" fill="currentColor" hidden><path d="M6 3.5v17l14-8.5z"/></svg>
+  </button>
+  <input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Position">
+  <span id="time">0:00 / 0:00</span>
+</footer>
+<div id="note" hidden role="dialog" aria-modal="true" aria-labelledby="note-title">
+  <article><button id="note-close" aria-label="Close">&times;</button><h2 id="note-title"></h2><div id="note-body"></div></article>
+</div>
+<script>
+  // index.html owns the overlay's open/close wiring that doesn't need the 3D scene
+  (() => {
+    const box = document.getElementById("note");
+    const close = () => { box.hidden = true; };
+    document.getElementById("note-close").addEventListener("click", close);
+    box.addEventListener("click", (e) => { if (e.target === box) close(); });
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  })();
+</script>
+<script>
+  // opened by double-click (file://): browsers block the scripts and the model, so say what to do
+  if (location.protocol === "file:") {
+    document.getElementById("status").textContent =
+      "This page can't run from a file. Double-click preview.bat in this folder (or run: python serve.py), then use http://localhost:8000/";
+  }
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

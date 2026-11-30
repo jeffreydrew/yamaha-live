@@ -3,7 +3,7 @@
 # interpretive performance layer: rubato tempo map, phrase breathing, dynamics/hairpins,
 # melody voicing, accents, legato/detached articulation, rolled chords, harmonic pedalling.
 import bpy, sys, os, re, math, random, importlib
-HERE = r"C:\Users\sue_k\Desktop\Blender"
+HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.path.dirname(bpy.data.filepath)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import piano_engine as E

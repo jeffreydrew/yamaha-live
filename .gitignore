@@ -10,3 +10,5 @@ __pycache__/
 *_piano_recording.*
 *_aligncheck.*
 .claude/settings.local.json
+# transcription environment (torch + Transkun, ~1 GB)
+.venv-transcribe/

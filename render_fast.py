@@ -3,7 +3,8 @@
 import bpy, os
 sc = bpy.context.scene
 ee = sc.eevee
-OUT = os.path.join(r"C:\Users\sue_k\Desktop\Blender", "render", "rohan_")
+_stem = os.path.splitext(os.path.basename(bpy.data.filepath))[0].split("_")[0] or "piano"   # rohan_ / pride_
+OUT = os.path.join(os.path.dirname(bpy.data.filepath), "render", _stem + "_")
 
 def _set(obj, attr, val):
     try:
@@ -11,9 +12,9 @@ def _set(obj, attr, val):
     except Exception as e:
         print("skip", attr, e)
 
-def render_fast(scale=67, samples=4):
-    sc.render.resolution_x, sc.render.resolution_y = 1920, 1080
-    sc.render.resolution_percentage = scale            # 67% = 1280x720
+def render_fast(samples=4):
+    sc.render.resolution_x, sc.render.resolution_y = 1280, 720    # exact: H.264 needs even sizes
+    sc.render.resolution_percentage = 100
     _set(ee, "taa_render_samples", samples)
     _set(ee, "use_raytracing", False)
     _set(ee, "volumetric_tile_size", '16')
@@ -43,6 +44,7 @@ def render_fast(scale=67, samples=4):
                                    # (the VSE holds only sound strips, so the picture is still the 3D scene)
 
 def render_full_quality():
+    sc.render.resolution_x, sc.render.resolution_y = 1920, 1080
     sc.render.resolution_percentage = 100
     _set(ee, "taa_render_samples", 64)
     _set(ee, "use_raytracing", True)
